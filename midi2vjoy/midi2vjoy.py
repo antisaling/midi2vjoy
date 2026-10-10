@@ -22,6 +22,10 @@ sliders = {176, 224}
 # Buttons with different On/Off keys(m_types)
 btns = {144, 128, 153, 137}
 
+# Note Off keys(m_types), mapped to their Note On counterpart so a single
+# config line covers both press and release
+noteOff = {128: 144, 137: 153}
+
 # If you want somthing with an m_type of 176 or 244 to behave like a btn 
 # put the m_control value here
 sliderOverride = {}
@@ -133,8 +137,11 @@ def joystick_run():
 				# print(ipt)
 				key = tuple(ipt[0][0][0:2])
 				reading = ipt[0][0][2]
+				# Note Off releases the button mapped to its Note On
+				if key[0] in noteOff:
+					key = (noteOff[key[0]], key[1])
+					reading = 0
 				# Check that the input is defined in table
-				print(key, reading)
 				if not key in table:
 					continue
 				opt = table[key]
@@ -151,8 +158,12 @@ def joystick_run():
 				elif key[0] in (btns) or key[1] in (sliderOverride):
 					# A Button/SliderOverride input
 					vjoy.SetBtn(reading, opt[0], int(opt[1]))
+				elif 176 <= key[0] <= 191:
+					# A Control Change (e.g. hi-hat pedal) used as a button:
+					# pressed past halfway
+					vjoy.SetBtn(reading >= 64, opt[0], int(opt[1]))
 
-			time.sleep(0.1)
+			time.sleep(0.001)
 	except:
 		#traceback.print_exc()
 		pass

@@ -6,6 +6,7 @@
 
 import sys, os, time, traceback
 import ctypes
+from contextlib import nullcontext
 from optparse import OptionParser
 import pygame.midi
 import winreg
@@ -25,6 +26,8 @@ btns = {144, 128, 153, 137}
 # Note Off keys(m_types), mapped to their Note On counterpart so a single
 # config line covers both press and release
 noteOff = {128: 144, 137: 153}
+
+TD1_KICK = (153, 36)
 
 # If you want somthing with an m_type of 176 or 244 to behave like a btn 
 # put the m_control value here
@@ -77,7 +80,7 @@ def read_conf(conf_file):
 				vids.append(vid)
 	return (table, vids)
 		
-def joystick_run():
+def joystick_run(accessory=None):
 	# Process the configuration file
 	if options.conf == None:
 		print('Must specify a configuration file')
@@ -91,6 +94,17 @@ def joystick_run():
 	except:
 		print('Error processing the configuration file:', options.conf)
 		return
+
+	if accessory is not None:
+		from .kick_input import KICK_PULSE_SECONDS
+
+		kick_mapping = table.pop(TD1_KICK, None)
+		if kick_mapping is None:
+			print('Configuration must map the TD-1 kick (153 36) to a vJoy button.')
+			return 1
+		kick_device, kick_button = kick_mapping
+		kick_button = int(kick_button)
+		kick_release = None
 		
 	# Getting the MIDI device ready
 	if options.midi == None:
@@ -129,9 +143,21 @@ def joystick_run():
 		return
 	
 	try:
+		if accessory is not None:
+			print('8BitDo kick ready. Assign @ and & to the accessory buttons.')
 		if options.verbose:
 			print('Ready. Use ctrl-c to quit.')
 		while True:
+			if accessory is not None:
+				if kick_release is not None and time.monotonic() >= kick_release:
+					vjoy.SetBtn(False, kick_device, kick_button)
+					kick_release = None
+				for _ in accessory.kicks():
+					vjoy.SetBtn(True, kick_device, kick_button)
+					kick_release = time.monotonic() + KICK_PULSE_SECONDS
+					if options.verbose:
+						print('8BitDo kick -> vJoy', kick_device, 'button', kick_button)
+
 			while midi.poll():
 				ipt = midi.read(1)
 				# print(ipt)
@@ -166,18 +192,23 @@ def joystick_run():
 			time.sleep(0.001)
 	except:
 		#traceback.print_exc()
-		pass
+		if accessory is not None and sys.exc_info()[0] is not KeyboardInterrupt:
+			traceback.print_exc()
+			return 1
+	finally:
+		if accessory is not None:
+			vjoy.SetBtn(False, kick_device, kick_button)
 		
-	# Relinquish vJoysticks
-	for vid in vids:
+		# Relinquish vJoysticks
+		for vid in vids:
+			if options.verbose:
+				print('Relinquishing vJoystick:', vid)
+			vjoy.RelinquishVJD(vid)
+
+		# Close MIDI device
 		if options.verbose:
-			print('Relinquishing vJoystick:', vid)
-		vjoy.RelinquishVJD(vid)
-	
-	# Close MIDI device
-	if options.verbose:
-		print('Closing MIDI device')
-	midi.close()
+			print('Closing MIDI device')
+		midi.close()
 		
 def main():
 	# parse arguments
@@ -192,17 +223,26 @@ def main():
 						  action="store_true", dest="verbose")
 	parser.add_option("-q", "--quiet",
 						  action="store_false", dest="verbose")
+	parser.add_option("--accessory-kick", action="store_true",
+					  help="Use the 8BitDo accessory for the TD-1 kick")
 	global options
 	(options, args) = parser.parse_args()
 	
 	pygame.midi.init()
 	
-	if options.runtest:
-		midi_test()
-	else:
-		joystick_run()
-	
-	pygame.midi.quit()
+	try:
+		if options.runtest:
+			midi_test()
+			return
+		accessory = nullcontext()
+		if options.accessory_kick:
+			from .kick_input import AccessoryInput
+
+			accessory = AccessoryInput()
+		with accessory as input_device:
+			return joystick_run(input_device)
+	finally:
+		pygame.midi.quit()
 
 if __name__ == '__main__':
-	main()
+	sys.exit(main())
